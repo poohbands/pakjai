@@ -8,11 +8,12 @@ import SuggestPlaceView from './pages/SuggestPlaceView';
 import HelplineView from './pages/HelplineView';
 import PlaceDetailView from './pages/PlaceDetailView';
 import AdminModeratorView from './pages/AdminModeratorView';
-import { places as basePlaces, place_status_logs as seedLogs } from './data/mockPlaces';
+import { places as fallbackBasePlaces, place_status_logs as seedLogs } from './data/mockPlaces';
 import { DEFAULT_LOCATION, haversineDistanceKm } from './utils/geo';
 import {
   getOrCreateDeviceHash,
   loadStatusLogs,
+  saveStatusLogs,
   recordVote,
   applyModerationToPlaces,
   getDeviceVoteForPlace,
@@ -21,7 +22,16 @@ import {
   loadPlaceOverrides,
   savePlaceOverrides,
 } from './utils/moderationEngine';
-import { saveOfflinePlacesSnapshot } from './utils/offlineCache';
+import {
+  saveOfflinePlacesSnapshot,
+  loadOfflinePlacesSnapshot,
+} from './utils/offlineCache';
+import {
+  fetchPakjaiData,
+  upsertVoteInSupabase,
+  submitPlaceToSupabase,
+  updatePlaceInSupabase,
+} from './services/pakjaiApi';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('explore');
@@ -32,6 +42,18 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+
+  const deviceHash = useMemo(() => getOrCreateDeviceHash(), []);
+
+  // Load initial places (offline snapshot -> fallback mock), then hydrate live from Supabase
+  const [remotePlaces, setRemotePlaces] = useState(() => {
+    const cached = loadOfflinePlacesSnapshot();
+    if (cached?.places?.length) return cached.places;
+    return null;
+  });
+  const [statusLogs, setStatusLogs] = useState(() => loadStatusLogs(seedLogs));
+  const [submittedPlaces, setSubmittedPlaces] = useState(() => loadSubmittedPlaces());
+  const [placeOverrides, setPlaceOverrides] = useState(() => loadPlaceOverrides());
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -44,22 +66,45 @@ export default function App() {
     };
   }, []);
 
-  const deviceHash = useMemo(() => getOrCreateDeviceHash(), []);
-  const [statusLogs, setStatusLogs] = useState(() => loadStatusLogs(seedLogs));
-  const [submittedPlaces, setSubmittedPlaces] = useState(() => loadSubmittedPlaces());
-  const [placeOverrides, setPlaceOverrides] = useState(() => loadPlaceOverrides());
+  // Sync live data from Supabase on mount (and when returning online)
+  useEffect(() => {
+    let cancelled = false;
+    async function syncFromSupabase() {
+      const result = await fetchPakjaiData();
+      if (cancelled || !result.ok) return;
+      setRemotePlaces(result.places);
+      setStatusLogs(result.logs);
+      saveStatusLogs(result.logs);
+    }
+    if (isOnline) {
+      syncFromSupabase();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline]);
 
-  // Combine base mock places + approved user-submitted places
-  const combinedPlaces = useMemo(() => {
-    const publishedUserPlaces = submittedPlaces.filter(
-      (p) => p.moderation_status === 'published' && p.is_active === true
+  // All known places (either live Supabase rows or fallback mock + local submitted)
+  const allRawPlaces = useMemo(() => {
+    if (remotePlaces) {
+      return remotePlaces;
+    }
+    return [
+      ...fallbackBasePlaces.map((p) => ({ ...p, moderation_status: 'published' })),
+      ...submittedPlaces,
+    ];
+  }, [remotePlaces, submittedPlaces]);
+
+  // Published places for Explore / Map / Randomizer
+  const publishedPlaces = useMemo(() => {
+    return allRawPlaces.filter(
+      (p) => (p.moderation_status ?? 'published') === 'published' && p.is_active === true
     );
-    return [...basePlaces, ...publishedUserPlaces];
-  }, [submittedPlaces]);
+  }, [allRawPlaces]);
 
-  // Evaluate moderation rules & attach Haversine distance for every place
+  // Evaluate moderation rules & attach Haversine distance for every published place
   const evaluatedPlaces = useMemo(() => {
-    return applyModerationToPlaces(combinedPlaces, statusLogs, placeOverrides).map(
+    return applyModerationToPlaces(publishedPlaces, statusLogs, placeOverrides).map(
       (place) => ({
         ...place,
         distanceKm: haversineDistanceKm(
@@ -70,16 +115,18 @@ export default function App() {
         ),
       })
     );
-  }, [combinedPlaces, statusLogs, placeOverrides, userLocation]);
+  }, [publishedPlaces, statusLogs, placeOverrides, userLocation]);
 
-  // Persist latest evaluated places snapshot in localStorage for offline resilience
+  // Persist latest places snapshot in localStorage for offline resilience
   useEffect(() => {
-    saveOfflinePlacesSnapshot(evaluatedPlaces);
-  }, [evaluatedPlaces]);
+    if (remotePlaces) {
+      saveOfflinePlacesSnapshot(remotePlaces);
+    }
+  }, [remotePlaces]);
 
   const pendingPlaces = useMemo(
-    () => submittedPlaces.filter((p) => p.moderation_status === 'pending_review'),
-    [submittedPlaces]
+    () => allRawPlaces.filter((p) => p.moderation_status === 'pending_review'),
+    [allRawPlaces]
   );
 
   const flaggedPlaces = useMemo(
@@ -128,6 +175,11 @@ export default function App() {
         voteType: 'verified_ok',
       })
     );
+    upsertVoteInSupabase({
+      placeId,
+      deviceHash,
+      voteType: 'verified_ok',
+    });
   };
 
   const handleReportIssue = (placeId, issueReason) => {
@@ -139,59 +191,100 @@ export default function App() {
         issueReason,
       })
     );
+    upsertVoteInSupabase({
+      placeId,
+      deviceHash,
+      voteType: 'issue_reported',
+      issueReason,
+    });
   };
 
-  const handleSubmitNewPlace = (newPlace) => {
-    setSubmittedPlaces((prev) => {
-      const updated = [newPlace, ...prev];
-      saveSubmittedPlaces(updated);
-      return updated;
-    });
+  const handleSubmitNewPlace = async (newPlace) => {
+    if (remotePlaces) {
+      setRemotePlaces((prev) => [newPlace, ...(prev || [])]);
+      const saved = await submitPlaceToSupabase(newPlace);
+      if (saved) {
+        setRemotePlaces((prev) =>
+          (prev || []).map((p) => (p.id === newPlace.id ? saved : p))
+        );
+      }
+    } else {
+      setSubmittedPlaces((prev) => {
+        const updated = [newPlace, ...prev];
+        saveSubmittedPlaces(updated);
+        return updated;
+      });
+      submitPlaceToSupabase(newPlace);
+    }
   };
 
   const handleApprovePlace = (placeId) => {
-    setSubmittedPlaces((prev) => {
-      const updated = prev.map((p) =>
-        p.id === placeId
-          ? {
-              ...p,
-              moderation_status: 'published',
-              is_active: true,
-              display_status: 'normal',
-            }
-          : p
+    const patch = {
+      moderation_status: 'published',
+      is_active: true,
+      display_status: 'normal',
+    };
+    if (remotePlaces) {
+      setRemotePlaces((prev) =>
+        (prev || []).map((p) => (p.id === placeId ? { ...p, ...patch } : p))
       );
-      saveSubmittedPlaces(updated);
-      return updated;
-    });
+    } else {
+      setSubmittedPlaces((prev) => {
+        const updated = prev.map((p) =>
+          p.id === placeId ? { ...p, ...patch } : p
+        );
+        saveSubmittedPlaces(updated);
+        return updated;
+      });
+    }
+    updatePlaceInSupabase(placeId, patch);
   };
 
   const handleRejectPlace = (placeId) => {
-    setSubmittedPlaces((prev) => {
-      const updated = prev.map((p) =>
-        p.id === placeId
-          ? { ...p, moderation_status: 'rejected', is_active: false }
-          : p
+    const patch = {
+      moderation_status: 'rejected',
+      is_active: false,
+    };
+    if (remotePlaces) {
+      setRemotePlaces((prev) =>
+        (prev || []).map((p) => (p.id === placeId ? { ...p, ...patch } : p))
       );
-      saveSubmittedPlaces(updated);
-      return updated;
-    });
+    } else {
+      setSubmittedPlaces((prev) => {
+        const updated = prev.map((p) =>
+          p.id === placeId ? { ...p, ...patch } : p
+        );
+        saveSubmittedPlaces(updated);
+        return updated;
+      });
+    }
+    updatePlaceInSupabase(placeId, patch);
   };
 
   const handleResetPlaceCycle = (placeId) => {
+    const resetAt = new Date().toISOString();
+    const patch = {
+      reset_cycle_at: resetAt,
+      display_status: 'normal',
+      warning_reason: null,
+    };
+    if (remotePlaces) {
+      setRemotePlaces((prev) =>
+        (prev || []).map((p) => (p.id === placeId ? { ...p, ...patch } : p))
+      );
+    }
     setPlaceOverrides((prev) => {
       const updated = {
         ...prev,
         [placeId]: {
           ...(prev[placeId] || {}),
-          reset_cycle_at: new Date().toISOString(),
-          display_status: 'normal',
-          warning_reason: null,
+          ...patch,
         },
       };
       savePlaceOverrides(updated);
       return updated;
     });
+    updatePlaceInSupabase(placeId, patch);
   };
 
   return (
