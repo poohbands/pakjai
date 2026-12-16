@@ -1,0 +1,75 @@
+/**
+ * Geolocation helpers, preset Bangkok zones, and Haversine distance calculations
+ */
+
+export const PRESET_ZONES = [
+  { id: 'siam', label: 'สยาม / ปทุมวัน', lat: 13.7462, lng: 100.5347 },
+  { id: 'asok', label: 'อโศก / คลองเตย', lat: 13.7367, lng: 100.5603 },
+  { id: 'chatuchak', label: 'จตุจักร / หมอชิต', lat: 13.8025, lng: 100.5535 },
+  { id: 'phranakhon', label: 'พระนคร / ราชดำเนิน', lat: 13.7563, lng: 100.5018 },
+  { id: 'bangrak', label: 'บางรัก / เจริญกรุง', lat: 13.7262, lng: 100.5156 },
+  { id: 'thonburi', label: 'ฝั่งธนฯ / อิสรภาพ', lat: 13.7432, lng: 100.4900 },
+];
+
+export const DEFAULT_LOCATION = {
+  ...PRESET_ZONES[0],
+  isGps: false,
+};
+
+/**
+ * Calculate great-circle distance between two coordinates in kilometers (Haversine formula)
+ */
+export function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371; // Earth radius in km
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Format distance in Thai (meters if < 1 km, kilometers otherwise)
+ */
+export function formatDistance(km) {
+  if (km == null || Number.isNaN(km)) return '';
+  if (km < 1) {
+    const meters = Math.max(50, Math.round((km * 1000) / 10) * 10);
+    return `${meters} ม.`;
+  }
+  return `${km.toFixed(1)} กม.`;
+}
+
+/**
+ * Estimate walking time at ~4.8 km/h (80 meters/min)
+ */
+export function estimateWalkTime(km) {
+  if (km == null || Number.isNaN(km)) return '';
+  const mins = Math.max(1, Math.round((km / 4.8) * 60));
+  if (mins <= 25) {
+    return `เดิน ~${mins} นาที`;
+  }
+  if (mins < 60) {
+    return `เดิน ~${mins} นาที`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `เดิน ~${hrs} ชม. ${rem} นาที` : `เดิน ~${hrs} ชม.`;
+}
+
+/**
+ * Build Google Maps navigation URL
+ */
+export function getGoogleMapsDirectionsUrl(place, origin) {
+  const params = new URLSearchParams({
+    api: '1',
+    destination: `${place.lat},${place.lng}`,
+  });
+  if (origin && origin.isGps) {
+    params.set('origin', `${origin.lat},${origin.lng}`);
+  }
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}

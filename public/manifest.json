@@ -1,0 +1,26 @@
+{
+  "name": "pakjai - พักใจ",
+  "short_name": "pakjai",
+  "description": "พักใจ — หาที่นั่งพักฟรี วันนี้ไม่ต้องใช้เงินสักบาท",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FBF9F5",
+  "theme_color": "#2E6F40",
+  "lang": "th",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
