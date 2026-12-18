@@ -89,17 +89,19 @@ export default function InteractiveMap({
     const map = mapRef.current;
     if (!map || !userLocation) return;
 
+    const tooltipLabel = userLocation.isGps
+      ? `ตำแหน่งของคุณ: ${userLocation.label}`
+      : `ย่าน: ${userLocation.label}`;
+
     if (userMarkerRef.current) {
       userMarkerRef.current.setLatLng([userLocation.lat, userLocation.lng]);
+      userMarkerRef.current.setTooltipContent(tooltipLabel);
     } else {
       userMarkerRef.current = L.marker([userLocation.lat, userLocation.lng], {
         icon: USER_DOT_ICON,
         zIndexOffset: 500,
       })
-        .bindTooltip(
-          userLocation.isGps ? 'ตำแหน่ง GPS ของคุณ' : `ย่าน: ${userLocation.label}`,
-          { direction: 'top', offset: [0, -8] }
-        )
+        .bindTooltip(tooltipLabel, { direction: 'top', offset: [0, -8] })
         .addTo(map);
     }
 

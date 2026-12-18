@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { WifiOff } from 'lucide-react';
 import BottomNav from './components/BottomNav';
 import DesktopTopNav from './components/DesktopTopNav';
@@ -9,7 +9,7 @@ import HelplineView from './pages/HelplineView';
 import PlaceDetailView from './pages/PlaceDetailView';
 import AdminModeratorView from './pages/AdminModeratorView';
 import { places as fallbackBasePlaces, place_status_logs as seedLogs } from './data/mockPlaces';
-import { DEFAULT_LOCATION, haversineDistanceKm } from './utils/geo';
+import { DEFAULT_LOCATION, haversineDistanceKm, reverseGeocodeThai } from './utils/geo';
 import {
   getOrCreateDeviceHash,
   loadStatusLogs,
@@ -36,12 +36,100 @@ import {
 export default function App() {
   const [activeTab, setActiveTab] = useState('explore');
   const [userLocation, setUserLocation] = useState(DEFAULT_LOCATION);
+  const [gpsStatus, setGpsStatus] = useState('idle'); // idle | loading | error
+  const [gpsError, setGpsError] = useState('');
   const [selectedMood, setSelectedMood] = useState(null);
   const [selectedPlaceId, setSelectedPlaceId] = useState(null);
   const [showAdmin, setShowAdmin] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+
+  const locationRequestIdRef = useRef(0);
+  const geocodeAbortRef = useRef(null);
+
+  const handleSelectManualLocation = useCallback((nextLocation) => {
+    locationRequestIdRef.current += 1;
+    geocodeAbortRef.current?.abort();
+    geocodeAbortRef.current = null;
+    setGpsStatus('idle');
+    setGpsError('');
+    setUserLocation(nextLocation);
+  }, []);
+
+  const requestCurrentLocation = useCallback(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('error');
+      setGpsError('เบราว์เซอร์นี้ไม่รองรับ GPS กรุณาเลือกย่านแทน');
+      return;
+    }
+
+    locationRequestIdRef.current += 1;
+    const reqId = locationRequestIdRef.current;
+    geocodeAbortRef.current?.abort();
+    geocodeAbortRef.current = null;
+
+    setGpsStatus('loading');
+    setGpsError('');
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        if (reqId !== locationRequestIdRef.current) return;
+
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+
+        setUserLocation({
+          id: 'gps',
+          label: 'ตำแหน่ง GPS ปัจจุบัน',
+          lat,
+          lng,
+          isGps: true,
+        });
+        setGpsStatus('idle');
+
+        const controller = new AbortController();
+        geocodeAbortRef.current = controller;
+        const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+
+        const resolvedLabel = await reverseGeocodeThai(lat, lng, controller.signal);
+        window.clearTimeout(timeoutId);
+
+        if (resolvedLabel && reqId === locationRequestIdRef.current) {
+          setUserLocation((prev) =>
+            prev.isGps ? { ...prev, label: resolvedLabel } : prev
+          );
+        }
+      },
+      (err) => {
+        if (reqId !== locationRequestIdRef.current) return;
+        setGpsStatus('error');
+        if (err?.code === 1) {
+          setGpsError(
+            'ไม่ได้รับอนุญาตเข้าถึงตำแหน่ง สามารถกด "เปลี่ยนย่าน" เพื่อเลือกโซนตั้งต้นแทน'
+          );
+        } else if (err?.code === 3) {
+          setGpsError(
+            'ค้นหาตำแหน่งใช้เวลานานเกินไป ลองกด "ใช้ GPS" อีกครั้ง หรือเลือก "เปลี่ยนย่าน" แทน'
+          );
+        } else {
+          setGpsError(
+            'ไม่สามารถเข้าถึง GPS ได้ สามารถกด "เปลี่ยนย่าน" เพื่อเลือกโซนตั้งต้นแทน'
+          );
+        }
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+    );
+  }, []);
+
+  // Automatically request the user's current location when the web app opens
+  useEffect(() => {
+    requestCurrentLocation();
+    return () => {
+      locationRequestIdRef.current += 1;
+      geocodeAbortRef.current?.abort();
+    };
+  }, [requestCurrentLocation]);
 
   const deviceHash = useMemo(() => getOrCreateDeviceHash(), []);
 
@@ -334,7 +422,10 @@ export default function App() {
                 <ExploreView
                   places={evaluatedPlaces}
                   userLocation={userLocation}
-                  onLocationChange={setUserLocation}
+                  onLocationChange={handleSelectManualLocation}
+                  gpsStatus={gpsStatus}
+                  gpsError={gpsError}
+                  onRequestGps={requestCurrentLocation}
                   selectedMood={selectedMood}
                   onSelectMood={setSelectedMood}
                   onGoRandom={() => handleTabChange('random')}

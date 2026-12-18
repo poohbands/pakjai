@@ -28,6 +28,9 @@ export default function ExploreView({
   places,
   userLocation,
   onLocationChange,
+  gpsStatus = 'idle',
+  gpsError = '',
+  onRequestGps,
   selectedMood,
   onSelectMood,
   onGoRandom,
@@ -36,42 +39,14 @@ export default function ExploreView({
   adminQueueCount = 0,
 }) {
   const [showZonePicker, setShowZonePicker] = useState(false);
-  const [gpsStatus, setGpsStatus] = useState('idle'); // idle | loading | error
-  const [gpsError, setGpsError] = useState('');
 
   const handleUseGps = () => {
-    if (!navigator.geolocation) {
-      setGpsStatus('error');
-      setGpsError('เบราว์เซอร์นี้ไม่รองรับ GPS กรุณาเลือกย่านแทน');
-      return;
-    }
-
-    setGpsStatus('loading');
-    setGpsError('');
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        onLocationChange({
-          id: 'gps',
-          label: 'ตำแหน่ง GPS ปัจจุบัน',
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          isGps: true,
-        });
-        setGpsStatus('idle');
-        setShowZonePicker(false);
-      },
-      () => {
-        setGpsStatus('error');
-        setGpsError('ไม่สามารถเข้าถึง GPS ได้ สามารถกด "เปลี่ยนย่าน" เพื่อเลือกโซนตั้งต้นแทน');
-      },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-    );
+    setShowZonePicker(false);
+    onRequestGps?.();
   };
 
   const handlePickZone = (zone) => {
     onLocationChange({ ...zone, isGps: false });
-    setGpsError('');
     setShowZonePicker(false);
   };
 
@@ -143,7 +118,11 @@ export default function ExploreView({
                 </span>
                 <div className="min-w-0">
                   <p className="text-[10px] font-medium text-[#5B6472]">
-                    {userLocation.isGps ? 'กำลังอ้างอิงจาก GPS' : 'ย่านตั้งต้นของคุณ'}
+                    {gpsStatus === 'loading'
+                      ? 'กำลังค้นหาตำแหน่งปัจจุบัน...'
+                      : userLocation.isGps
+                        ? 'ตำแหน่งปัจจุบันของคุณ (GPS)'
+                        : 'ย่านตั้งต้นของคุณ'}
                   </p>
                   <p className="truncate text-xs font-semibold text-[#1F2937]">
                     {userLocation.label}

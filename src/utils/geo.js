@@ -9,6 +9,9 @@ export const PRESET_ZONES = [
   { id: 'phranakhon', label: 'พระนคร / ราชดำเนิน', lat: 13.7563, lng: 100.5018 },
   { id: 'bangrak', label: 'บางรัก / เจริญกรุง', lat: 13.7262, lng: 100.5156 },
   { id: 'thonburi', label: 'ฝั่งธนฯ / อิสรภาพ', lat: 13.7432, lng: 100.4900 },
+  { id: 'plk-mueang', label: 'ตัวเมืองพิษณุโลก (ริมน้ำน่าน)', lat: 16.8211, lng: 100.2608 },
+  { id: 'plk-wangthong', label: 'วังทอง / บึงราชนก (พิษณุโลก)', lat: 16.8172, lng: 100.4310 },
+  { id: 'plk-noenmaprang', label: 'เนินมะปราง / บ้านมุง (พิษณุโลก)', lat: 16.5623, lng: 100.7074 },
 ];
 
 export const DEFAULT_LOCATION = {
@@ -72,4 +75,40 @@ export function getGoogleMapsDirectionsUrl(place, origin) {
     params.set('origin', `${origin.lat},${origin.lng}`);
   }
   return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+/**
+ * Reverse geocode coordinates into a concise Thai area/address label via OpenStreetMap Nominatim.
+ * Returns null gracefully if offline, blocked, or timed out.
+ */
+export async function reverseGeocodeThai(lat, lng, signal) {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      lat
+    )}&lon=${encodeURIComponent(lng)}&accept-language=th&zoom=16`;
+    const res = await fetch(url, {
+      signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const addr = data?.address;
+    if (!addr) return null;
+
+    const parts = [
+      addr.suburb || addr.quarter || addr.neighbourhood || addr.village || addr.road,
+      addr.city_district || addr.district || addr.county || addr.town,
+      addr.city || addr.state || addr.province,
+    ].filter(Boolean);
+
+    const uniqueParts = [...new Set(parts)];
+    if (uniqueParts.length > 0) {
+      return uniqueParts.slice(0, 2).join(', ');
+    }
+    return data.display_name
+      ? data.display_name.split(',').slice(0, 2).join(', ').trim()
+      : null;
+  } catch {
+    return null;
+  }
 }
